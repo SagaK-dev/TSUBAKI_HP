@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 const root = path.resolve(process.cwd(), 'dist');
@@ -13,6 +13,11 @@ const normalizeBasePath = (value = '') => {
 const basePath = normalizeBasePath(process.env.SITE_BASE_PATH || cliBasePath);
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.xml': 'application/xml; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json' };
 
+function isWithinRoot(rootDirectory, candidate) {
+  const relative = path.relative(rootDirectory, candidate);
+  return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
+}
+
 const server = createServer(async (req, res) => {
   try {
     const rawPath = decodeURIComponent(new URL(req.url, `http://${req.headers.host}`).pathname);
@@ -20,12 +25,15 @@ const server = createServer(async (req, res) => {
       ? (rawPath.slice(basePath.length) || '/')
       : rawPath;
     let filePath = path.join(root, servedPath);
-    if (!filePath.startsWith(root)) throw new Error('Invalid path');
+    if (!isWithinRoot(root, filePath)) throw new Error('Invalid path');
     let info;
     try { info = await stat(filePath); } catch { info = null; }
     if (info?.isDirectory()) filePath = path.join(filePath, 'index.html');
     if (!info && !path.extname(filePath)) filePath = path.join(filePath, 'index.html');
-    const body = await readFile(filePath);
+    // Check resolved paths as well, preventing a symlink inside dist escaping its root.
+    const [realRoot, realFile] = await Promise.all([realpath(root), realpath(filePath)]);
+    if (!isWithinRoot(realRoot, realFile)) throw new Error('Invalid path');
+    const body = await readFile(realFile);
     res.writeHead(200, { 'Content-Type': types[path.extname(filePath)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
     res.end(body);
   } catch {
